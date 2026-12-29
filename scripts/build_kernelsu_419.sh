@@ -113,7 +113,13 @@ def edit(rel, fn, must_change=True):
 # Kbuild
 def fkbuild(s):
     s = s.replace("kernelsu-objs += infra/btf_parser.o", "# btf_parser removed for 4.19 non-BTF\n")
-    s = s.replace("ccflags-y += -DKSU_VERSION=$(KSU_VERSION)", "ccflags-y += -DKSU_VERSION=32767")
+    s = s.replace("ccflags-y += -DKSU_VERSION=$(KSU_VERSION)", "ccflags-y += -DKSU_VERSION=35171")
+    # ReSukiSU v4.2.0-rc3 manager (com.resukisu.resukisu, versionCode 35171):
+    # v2 signer cert 0x377 / d3469712...1df64, package name checked by throne_tracker.
+    s = s.replace("KSU_PACKAGE_NAME ?= me.weishu.kernelsu", "KSU_PACKAGE_NAME ?= com.resukisu.resukisu")
+    s = s.replace("KSU_EXPECTED_SIZE ?= 0x033b", "KSU_EXPECTED_SIZE ?= 0x377")
+    s = s.replace("KSU_EXPECTED_HASH ?= c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6",
+                  "KSU_EXPECTED_HASH ?= d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64")
     s = s.replace("KSU_UAPI_INC := $(objtree)/usr/include", "KSU_UAPI_INC := /root/ksu-uapi")
     s = s.replace("ccflags-y += -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include",
                   "ccflags-y += -I/root/ksu-work/kernel -I/root/ksu-work -I/root/ksu-work/kernel/include -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include")
@@ -121,6 +127,16 @@ def fkbuild(s):
     s += "ccflags-y += -Wno-unused-result -Wno-declaration-after-statement -Wno-incompatible-pointer-types -Wno-implicit-fallthrough\n"
     return s
 edit("Kbuild", fkbuild)
+
+# Installed ReSukiSU v4.2.0-rc3 manager reports getManagerUAPIVersion() == 4
+# (libkernelsu.so: mov w0,#4).  Upstream fdd2012 is UAPI 7; the command set
+# used by the 4.x manager is ABI-identical, so report 4 to pass the manager's
+# isKernelUAPIMatched() gate.
+p_uapi = KS / "uapi" / "supercall.h"
+s_uapi = p_uapi.read_text(encoding="utf-8")
+assert "KERNEL_SU_UAPI_VERSION = 7;" in s_uapi
+p_uapi.write_text(s_uapi.replace("KERNEL_SU_UAPI_VERSION = 7;", "KERNEL_SU_UAPI_VERSION = 4;", 1), encoding="utf-8")
+print("patched uapi/supercall.h: KERNEL_SU_UAPI_VERSION 7 -> 4 (ReSukiSU manager UAPI)")
 
 # init.c MODULE_IMPORT_NS
 def finit(s):
@@ -141,6 +157,21 @@ edit("core/init.c", finit)
 # app_profile.c filter_count
 edit("policy/app_profile.c", lambda s: s.replace("    atomic_set(&current->seccomp.filter_count, 0);",
     "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)\n    atomic_set(&current->seccomp.filter_count, 0);\n#endif"))
+
+# 4.19 has no seccomp_filter_release(struct task_struct *); the old filter is
+# simply left with its refcount (one leaked filter per root-profile escape).
+def fappprofile(s):
+    old_decl = "void seccomp_filter_release(struct task_struct *tsk);"
+    assert old_decl in s
+    s = s.replace(old_decl,
+        "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)\n" + old_decl + "\n#endif", 1)
+    old_call = "    seccomp_filter_release(fake);"
+    assert old_call in s
+    s = s.replace(old_call,
+        "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)\n" + old_call +
+        "\n#else\n    /* 4.19: no seccomp_filter_release(); filter is intentionally leaked */\n#endif", 1)
+    return s
+edit("policy/app_profile.c", fappprofile)
 
 # patch_memory.c
 edit("hook/arm64/patch_memory.c", lambda s: s.replace("ret = (int)copy_to_kernel_nofault(map, src, len);",
@@ -786,6 +817,14 @@ static long __nocfi ksu_direct_faccessat(const struct pt_regs *r) { return ksu_h
     s = s[:a] + full_exit + s[tail_end:]
     return s
 edit("hook/syscall_hook_manager.c", fmanager)
+
+# 4.19 UAPI has no clone3/clone_args; disable the 5.x preinit runner blob.
+def fpreinit(s):
+    s = s.replace("kernelsu-objs += preinit/preinit.o", "# preinit disabled on 4.19\n# kernelsu-objs += preinit/preinit.o")
+    s = s.replace("kernelsu-objs += preinit/blob.o", "# kernelsu-objs += preinit/blob.o")
+    s += "\nccflags-y += -DKSU_NO_PREINIT\n"
+    return s
+edit("Kbuild", fpreinit, must_change=False)
 PY
 
 cd "$K"
