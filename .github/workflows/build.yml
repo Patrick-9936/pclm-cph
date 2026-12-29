@@ -1,0 +1,28 @@
+name: Build CPH2333 root binary
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Android NDK r25c
+        run: |
+          curl -fL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r25c-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          echo "NDK_DIR=$RUNNER_TEMP/android-ndk-r25c" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          NDK="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$NDK/clang" --target=aarch64-linux-android30 -static -O2 -pthread -Wall -o pclm50_143204 src/pclm50_143204.c
+          ls -l pclm50_143204
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pclm50-cph-arm64
+          path: pclm50_143204
